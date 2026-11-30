@@ -7,13 +7,14 @@ import android.os.Build;
 import android.telecom.Connection;
 import android.telecom.DisconnectCause;
 import android.telecom.TelecomManager;
+import android.telecom.VideoProfile;
 import android.util.Log;
 
 import com.jio.calling.sip.JioCallListener;
 import com.jio.calling.sip.JioSipManager;
 
 /**
- * Telecom Connection managing call state, audio, hold, and DTMF during a call handled by Telecom.
+ * Telecom Connection managing call state, audio, video provider, hold, and DTMF during a call handled by Telecom.
  */
 @TargetApi(Build.VERSION_CODES.M)
 public class JioConnection extends Connection implements JioCallListener {
@@ -23,6 +24,7 @@ public class JioConnection extends Connection implements JioCallListener {
     private final String phoneNumber;
     private final boolean isIncoming;
     private final JioSipManager sipManager;
+    private final JioVideoProvider videoProvider;
 
     public JioConnection(Context context, String phoneNumber, boolean isIncoming) {
         this.context = context;
@@ -30,19 +32,35 @@ public class JioConnection extends Connection implements JioCallListener {
         this.isIncoming = isIncoming;
         this.sipManager = JioSipManager.getInstance(context);
 
-        setConnectionCapabilities(CAPABILITY_MUTE | CAPABILITY_SUPPORT_HOLD);
+        setConnectionCapabilities(
+                CAPABILITY_MUTE |
+                CAPABILITY_SUPPORT_HOLD |
+                CAPABILITY_SUPPORTS_VT_LOCAL_BIDIRECTIONAL |
+                CAPABILITY_SUPPORTS_VT_REMOTE_BIDIRECTIONAL |
+                CAPABILITY_CAN_UPGRADE_TO_VIDEO
+        );
         setAudioModeIsVoip(true);
         if (phoneNumber != null && !phoneNumber.isEmpty()) {
             setAddress(Uri.fromParts("tel", phoneNumber, null), TelecomManager.PRESENTATION_ALLOWED);
         }
+
+        this.videoProvider = new JioVideoProvider(this, sipManager);
+        setVideoProvider(videoProvider);
 
         sipManager.addCallListener(this);
     }
 
     @Override
     public void onAnswer() {
-        Log.i(TAG, "Telecom onAnswer called");
-        sipManager.answerCall();
+        onAnswer(VideoProfile.STATE_AUDIO_ONLY);
+    }
+
+    @Override
+    public void onAnswer(int videoState) {
+        boolean withVideo = VideoProfile.isVideo(videoState);
+        Log.i(TAG, "Telecom onAnswer called (videoState=" + videoState + ", withVideo=" + withVideo + ")");
+        setVideoState(withVideo ? VideoProfile.STATE_BIDIRECTIONAL : VideoProfile.STATE_AUDIO_ONLY);
+        sipManager.answerCall(withVideo);
         setActive();
     }
 
@@ -110,6 +128,7 @@ public class JioConnection extends Connection implements JioCallListener {
         super.onStateChanged(state);
         if (state == STATE_DISCONNECTED) {
             sipManager.removeCallListener(this);
+            videoProvider.cleanup();
         }
     }
 }

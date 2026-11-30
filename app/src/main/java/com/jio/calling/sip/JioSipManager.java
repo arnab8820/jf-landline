@@ -1,19 +1,30 @@
 package com.jio.calling.sip;
 
+import android.Manifest;
+import android.annotation.TargetApi;
 import android.content.Context;
+import android.content.pm.PackageManager;
+import android.hardware.camera2.CameraManager;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
+import android.view.Surface;
+
+import androidx.core.content.ContextCompat;
 
 import com.jio.calling.model.JioAccount;
 import com.jio.calling.util.JioCallLogHelper;
 
 import java.util.Locale;
 
+import org.pjsip.PjCameraInfo2;
 import org.pjsip.pjsua2.AccountConfig;
 import org.pjsip.pjsua2.AuthCredInfo;
 import org.pjsip.pjsua2.CallInfo;
+import org.pjsip.pjsua2.CallMediaInfo;
 import org.pjsip.pjsua2.CallOpParam;
+import org.pjsip.pjsua2.CallVidSetStreamParam;
 import org.pjsip.pjsua2.CodecFmtp;
 import org.pjsip.pjsua2.CodecFmtpVector;
 import org.pjsip.pjsua2.CodecParam;
@@ -24,10 +35,20 @@ import org.pjsip.pjsua2.LogEntry;
 import org.pjsip.pjsua2.LogWriter;
 import org.pjsip.pjsua2.SipHeader;
 import org.pjsip.pjsua2.TransportConfig;
+import org.pjsip.pjsua2.VidCodecParam;
+import org.pjsip.pjsua2.VideoDevInfo;
+import org.pjsip.pjsua2.VideoDevInfoVector2;
+import org.pjsip.pjsua2.VideoWindow;
+import org.pjsip.pjsua2.pjmedia_dir;
+import org.pjsip.pjsua2.pjmedia_orient;
+import org.pjsip.pjsua2.pjmedia_type;
+import org.pjsip.pjsua2.pjmedia_vid_dev_std_index;
 import org.pjsip.pjsua2.pjsip_inv_state;
 import org.pjsip.pjsua2.pjsip_status_code;
 import org.pjsip.pjsua2.pjsip_transport_type_e;
 import org.pjsip.pjsua2.pjsua_100rel_use;
+import org.pjsip.pjsua2.pjsua_call_media_status;
+import org.pjsip.pjsua2.pjsua_call_vid_strm_op;
 import org.pjsip.pjsua2.pjsua_sip_timer_use;
 
 import java.util.ArrayList;
@@ -58,9 +79,20 @@ public class JioSipManager {
     // Call state tracking
     private String activeCallNumber = null;
     private boolean isCallActive = false;
+    private boolean isActiveCallVideo = false;
+    private boolean isCameraEnabled = false;
+    private boolean usingTelecomCall = false;
+
+    // Video device tracking
+    private int frontCamDevId = pjmedia_vid_dev_std_index.PJMEDIA_VID_DEFAULT_CAPTURE_DEV;
+    private int backCamDevId = pjmedia_vid_dev_std_index.PJMEDIA_VID_INVALID_DEV;
+    private int currentCaptureDevId = pjmedia_vid_dev_std_index.PJMEDIA_VID_DEFAULT_CAPTURE_DEV;
+    private int defaultRenderDevId = pjmedia_vid_dev_std_index.PJMEDIA_VID_DEFAULT_RENDER_DEV;
+    private int lastSurfaceRotation = Surface.ROTATION_0;
 
     private final List<JioRegistrationListener> regListeners = new ArrayList<>();
     private final List<JioCallListener> callListeners = new ArrayList<>();
+    private final List<JioVideoListener> videoListeners = new ArrayList<>();
 
     private JioSipManager(Context context) {
         this.context = context.getApplicationContext();
@@ -101,6 +133,37 @@ public class JioSipManager {
         }
     }
 
+    public void addVideoListener(JioVideoListener l) {
+        synchronized (videoListeners) {
+            if (!videoListeners.contains(l)) videoListeners.add(l);
+        }
+    }
+
+    public void removeVideoListener(JioVideoListener l) {
+        synchronized (videoListeners) {
+            videoListeners.remove(l);
+        }
+    }
+
+    public boolean hasCameraPermission() {
+        return ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    @TargetApi(Build.VERSION_CODES.LOLLIPOP)
+    private static class Api21CameraHelper {
+        static void initCameraManager(Context context) {
+            try {
+                CameraManager cm = (CameraManager) context.getSystemService(Context.CAMERA_SERVICE);
+                if (cm != null) {
+                    PjCameraInfo2.SetCameraManager(cm);
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "Failed to initialize CameraManager for PJSIP: " + t.getMessage());
+            }
+        }
+    }
+
     /**
      * Initializes the native PJSIP stack, audio engine, and network transports.
      */
@@ -119,6 +182,10 @@ public class JioSipManager {
         }
 
         try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                Api21CameraHelper.initCameraManager(context);
+            }
+
             endpoint = new Endpoint();
             endpoint.libCreate();
 
@@ -324,9 +391,114 @@ public class JioSipManager {
                 Log.w(TAG, "Codec enumeration warning: " + e.getMessage());
             }
 
+            configureVideoCodecsAndDevices();
+
             isInitialized = true;
         } catch (Exception e) {
             Log.e(TAG, "Error initializing PJSIP Endpoint: " + e.getMessage(), e);
+        }
+    }
+
+    private void configureVideoCodecsAndDevices() {
+        if (endpoint == null) return;
+        try {
+            org.pjsip.pjsua2.CodecInfoVector2 vidCodecs = endpoint.videoCodecEnum2();
+            for (int i = 0; i < vidCodecs.size(); i++) {
+                String id = vidCodecs.get(i).getCodecId();
+                Log.i(TAG, "Available video codec: " + id + " priority=" + vidCodecs.get(i).getPriority());
+                if (id.toUpperCase(Locale.US).startsWith("H264")) {
+                    endpoint.videoCodecSetPriority(id, (short) 255);
+                    try {
+                        VidCodecParam param = endpoint.getVideoCodecParam(id);
+                        if (param != null && param.getEncFmt() != null) {
+                            param.getEncFmt().setWidth(480);
+                            param.getEncFmt().setHeight(640);
+                            param.getEncFmt().setFpsNum(15);
+                            param.getEncFmt().setFpsDenum(1);
+                            param.getEncFmt().setAvgBps(512000);
+                            param.getEncFmt().setMaxBps(512000);
+                            endpoint.setVideoCodecParam(id, param);
+                            Log.i(TAG, "Configured H.264 codec: 480x640@15fps, 512kbps (portrait)");
+                        }
+                    } catch (Exception ve) {
+                        Log.w(TAG, "Could not set H.264 video codec params: " + ve.getMessage());
+                    }
+                } else {
+                    endpoint.videoCodecSetPriority(id, (short) 0);
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Video codec enumeration warning: " + e.getMessage());
+        }
+
+        enumerateVideoDevices();
+    }
+
+    public synchronized void refreshVideoDevices() {
+        if (!isInitialized || endpoint == null) return;
+        ensureThreadRegistered();
+        try {
+            endpoint.vidDevManager().refreshDevs();
+        } catch (Exception e) {
+            Log.w(TAG, "refreshVideoDevices error: " + e.getMessage());
+        }
+        enumerateVideoDevices();
+    }
+
+    private void enumerateVideoDevices() {
+        if (endpoint == null) return;
+        try {
+            VideoDevInfoVector2 devs = endpoint.vidDevManager().enumDev2();
+            int foundFront = pjmedia_vid_dev_std_index.PJMEDIA_VID_INVALID_DEV;
+            int foundBack = pjmedia_vid_dev_std_index.PJMEDIA_VID_INVALID_DEV;
+            int foundRender = pjmedia_vid_dev_std_index.PJMEDIA_VID_DEFAULT_RENDER_DEV;
+
+            for (int i = 0; i < devs.size(); i++) {
+                VideoDevInfo vdi = devs.get(i);
+                int id = vdi.getId();
+                String name = vdi.getName() != null ? vdi.getName() : "";
+                int dir = vdi.getDir();
+                Log.i(TAG, "Video device[" + id + "]: name=" + name + " driver=" + vdi.getDriver() + " dir=" + dir);
+
+                if ((dir & pjmedia_dir.PJMEDIA_DIR_ENCODING) != 0) {
+                    if (name.toLowerCase(Locale.US).contains("front")) {
+                        foundFront = id;
+                    } else if (name.toLowerCase(Locale.US).contains("back")) {
+                        foundBack = id;
+                    } else if (foundFront == pjmedia_vid_dev_std_index.PJMEDIA_VID_INVALID_DEV) {
+                        foundFront = id;
+                    }
+                }
+                if ((dir & pjmedia_dir.PJMEDIA_DIR_DECODING) != 0) {
+                    foundRender = id;
+                }
+            }
+
+            if (foundFront != pjmedia_vid_dev_std_index.PJMEDIA_VID_INVALID_DEV) {
+                frontCamDevId = foundFront;
+            }
+            backCamDevId = foundBack;
+            defaultRenderDevId = foundRender;
+            if (frontCamDevId != pjmedia_vid_dev_std_index.PJMEDIA_VID_INVALID_DEV) {
+                currentCaptureDevId = frontCamDevId;
+            } else if (backCamDevId != pjmedia_vid_dev_std_index.PJMEDIA_VID_INVALID_DEV) {
+                currentCaptureDevId = backCamDevId;
+            }
+            // Default to portrait orientation (ROTATION_0) on startup so first-frame TX is upright
+            if (frontCamDevId >= 0) {
+                try {
+                    endpoint.vidDevManager().setCaptureOrient(frontCamDevId, pjmedia_orient.PJMEDIA_ORIENT_ROTATE_270DEG, true);
+                } catch (Exception ignored) {}
+            }
+            if (backCamDevId >= 0) {
+                try {
+                    endpoint.vidDevManager().setCaptureOrient(backCamDevId, pjmedia_orient.PJMEDIA_ORIENT_ROTATE_270DEG, true);
+                } catch (Exception ignored) {}
+            }
+            Log.i(TAG, "Video devices selected: front=" + frontCamDevId + ", back=" + backCamDevId
+                    + ", activeCap=" + currentCaptureDevId + ", render=" + defaultRenderDevId);
+        } catch (Exception e) {
+            Log.w(TAG, "Video device enumeration warning: " + e.getMessage());
         }
     }
 
@@ -491,6 +663,12 @@ public class JioSipManager {
             accCfg.getNatConfig().setMediaStunUse(0);
             accCfg.getNatConfig().setSipStunUse(0);
 
+            // Video configuration for Jio IMS ViLTE / H.264 video calls
+            accCfg.getVideoConfig().setAutoShowIncoming(true);
+            accCfg.getVideoConfig().setAutoTransmitOutgoing(true);
+            accCfg.getVideoConfig().setDefaultCaptureDevice(currentCaptureDevId);
+            accCfg.getVideoConfig().setDefaultRenderDevice(defaultRenderDevId);
+
             pjsipAccount = new JioPjsipAccount(this);
             pjsipAccount.create(accCfg, true);
 
@@ -514,9 +692,16 @@ public class JioSipManager {
     }
 
     /**
-     * Dials an outgoing phone number via Jio SIP.
+     * Dials an outgoing audio phone call via Jio SIP.
      */
     public synchronized void makeCall(String destinationNumber) {
+        makeCall(destinationNumber, false);
+    }
+
+    /**
+     * Dials an outgoing audio or video call via Jio SIP.
+     */
+    public synchronized void makeCall(String destinationNumber, boolean isVideo) {
         if (!isRegistered || currentAccount == null || pjsipAccount == null) {
             Log.e(TAG, "Cannot place call: Account not registered");
             notifyCallTerminated("Account Not Registered");
@@ -524,10 +709,15 @@ public class JioSipManager {
         }
 
         ensureThreadRegistered();
+        if (isVideo && currentCaptureDevId < 0) {
+            refreshVideoDevices();
+        }
 
         String cleanNumber = formatDestinationNumber(destinationNumber);
         this.activeCallNumber = JioCallLogHelper.normalizeNumber(destinationNumber);
         this.isCallActive = true;
+        this.isActiveCallVideo = isVideo;
+        this.isCameraEnabled = isVideo && hasCameraPermission();
 
         String realm = currentAccount.getRealm();
         if (realm == null || realm.isEmpty()) {
@@ -539,7 +729,7 @@ public class JioSipManager {
 
         // Standard JioFiber dial URI: <sip:NUMBER@REALM> matching sidhant-sipserver and sivatheja-bridge
         String sipUri = "<sip:" + cleanNumber + "@" + realm + ">";
-        Log.i(TAG, "Placing native Jio VoIP call to: " + sipUri);
+        Log.i(TAG, "Placing native Jio " + (isVideo ? "video" : "voice") + " call to: " + sipUri);
 
         try {
             if (activeCall != null) {
@@ -559,9 +749,9 @@ public class JioSipManager {
             activeCall = new JioPjsipCall(pjsipAccount, this);
             CallOpParam prm = new CallOpParam(true);
 
-            // Configure single audio stream only, no video, no real-time text
+            // Configure audio stream and optional H.264 video stream
             prm.getOpt().setAudioCount(1);
-            prm.getOpt().setVideoCount(0);
+            prm.getOpt().setVideoCount(isVideo ? 1 : 0);
             prm.getOpt().setTextCount(0);
 
             // P-Access-Network-Info (standard 802.11 network identity without emergency PSAPId)
@@ -646,19 +836,161 @@ public class JioSipManager {
     }
 
     public synchronized void answerCall() {
+        answerCall(isActiveCallVideo);
+    }
+
+    public synchronized void answerCall(boolean withVideo) {
         if (activeCall != null) {
             ensureThreadRegistered();
+            if (withVideo && currentCaptureDevId < 0) {
+                refreshVideoDevices();
+            }
+            this.isActiveCallVideo = withVideo;
+            this.isCameraEnabled = withVideo && hasCameraPermission();
             try {
                 CallOpParam prm = new CallOpParam(true);
                 prm.getOpt().setAudioCount(1);
-                prm.getOpt().setVideoCount(0);
+                prm.getOpt().setVideoCount(withVideo ? 1 : 0);
                 prm.getOpt().setTextCount(0);
                 prm.setStatusCode(pjsip_status_code.PJSIP_SC_OK);
                 activeCall.answer(prm);
-                Log.i(TAG, "Incoming call answered");
+                Log.i(TAG, "Incoming call answered (video=" + withVideo + ")");
             } catch (Exception e) {
                 Log.e(TAG, "Error answering call: " + e.getMessage(), e);
             }
+        }
+    }
+
+    public synchronized boolean setCameraEnabled(boolean enabled) {
+        if (activeCall == null || !isCallActive) return false;
+        if (enabled && !hasCameraPermission()) {
+            Log.w(TAG, "Cannot enable camera: CAMERA permission not granted");
+            return false;
+        }
+        ensureThreadRegistered();
+        try {
+            CallInfo ci = activeCall.getInfo();
+            if (ci == null || ci.getState() == pjsip_inv_state.PJSIP_INV_STATE_DISCONNECTED
+                    || ci.getState() == pjsip_inv_state.PJSIP_INV_STATE_NULL) {
+                Log.w(TAG, "Cannot toggle camera: call not active");
+                return false;
+            }
+            if (enabled && currentCaptureDevId < 0) {
+                refreshVideoDevices();
+            }
+            int vidIdx = activeCall.vidGetStreamIdx();
+            CallVidSetStreamParam param = new CallVidSetStreamParam();
+            param.setCapDev(currentCaptureDevId);
+
+            if (vidIdx < 0) {
+                if (!enabled) return true;
+                if (ci.getState() != pjsip_inv_state.PJSIP_INV_STATE_CONFIRMED) {
+                    Log.w(TAG, "Cannot upgrade to video before call is confirmed");
+                    return false;
+                }
+                activeCall.vidSetStream(pjsua_call_vid_strm_op.PJSUA_CALL_VID_STRM_ADD, param);
+                isActiveCallVideo = true;
+                isCameraEnabled = true;
+                Log.i(TAG, "Upgraded active audio call to video");
+                return true;
+            }
+
+            // Check if video stream was previously disabled (NONE/ERROR)
+            if (vidIdx < ci.getMedia().size()) {
+                CallMediaInfo cmi = ci.getMedia().get(vidIdx);
+                if (cmi.getStatus() == pjsua_call_media_status.PJSUA_CALL_MEDIA_NONE ||
+                        cmi.getStatus() == pjsua_call_media_status.PJSUA_CALL_MEDIA_ERROR) {
+                    if (!enabled) return true;
+                    if (ci.getState() != pjsip_inv_state.PJSIP_INV_STATE_CONFIRMED) {
+                        Log.w(TAG, "Cannot re-enable video stream before call is confirmed");
+                        return false;
+                    }
+                    param.setMedIdx(vidIdx);
+                    param.setDir(pjmedia_dir.PJMEDIA_DIR_ENCODING_DECODING);
+                    activeCall.vidSetStream(pjsua_call_vid_strm_op.PJSUA_CALL_VID_STRM_CHANGE_DIR, param);
+                    isActiveCallVideo = true;
+                    isCameraEnabled = true;
+                    Log.i(TAG, "Re-enabled inactive video stream (medIdx=" + vidIdx + ")");
+                    return true;
+                }
+            }
+
+            param.setMedIdx(vidIdx);
+            int op = enabled
+                    ? pjsua_call_vid_strm_op.PJSUA_CALL_VID_STRM_START_TRANSMIT
+                    : pjsua_call_vid_strm_op.PJSUA_CALL_VID_STRM_STOP_TRANSMIT;
+            activeCall.vidSetStream(op, param);
+            isCameraEnabled = enabled;
+            activeCall.updateVideoMedia();
+            Log.i(TAG, "Camera transmit " + (enabled ? "started" : "stopped"));
+            return true;
+        } catch (Exception e) {
+            Log.e(TAG, "Error toggling camera: " + e.getMessage(), e);
+            return false;
+        }
+    }
+
+    public synchronized boolean switchCamera() {
+        if (activeCall == null || !isCallActive || !isCameraEnabled) return false;
+        if (frontCamDevId < 0 || backCamDevId < 0 || frontCamDevId == backCamDevId) {
+            Log.w(TAG, "Cannot switch camera: only one camera available");
+            return false;
+        }
+        ensureThreadRegistered();
+        int nextCapDev = (currentCaptureDevId == frontCamDevId) ? backCamDevId : frontCamDevId;
+        try {
+            CallInfo ci = activeCall.getInfo();
+            if (ci == null || ci.getState() == pjsip_inv_state.PJSIP_INV_STATE_DISCONNECTED
+                    || ci.getState() == pjsip_inv_state.PJSIP_INV_STATE_NULL) {
+                return false;
+            }
+            CallVidSetStreamParam param = new CallVidSetStreamParam();
+            int vidIdx = activeCall.vidGetStreamIdx();
+            if (vidIdx >= 0) {
+                param.setMedIdx(vidIdx);
+            }
+            param.setCapDev(nextCapDev);
+            activeCall.vidSetStream(pjsua_call_vid_strm_op.PJSUA_CALL_VID_STRM_CHANGE_CAP_DEV, param);
+            currentCaptureDevId = nextCapDev;
+            setCaptureOrientation(lastSurfaceRotation);
+            Log.i(TAG, "Switched camera to device id=" + nextCapDev);
+            return true;
+        } catch (Exception e) {
+            Log.e(TAG, "Error switching camera: " + e.getMessage(), e);
+            return false;
+        }
+    }
+
+    public synchronized boolean canSwitchCamera() {
+        return frontCamDevId >= 0 && backCamDevId >= 0 && frontCamDevId != backCamDevId;
+    }
+
+    public synchronized void setCaptureOrientation(int surfaceRotation) {
+        this.lastSurfaceRotation = surfaceRotation;
+        if (!isInitialized || endpoint == null || currentCaptureDevId < 0) return;
+        ensureThreadRegistered();
+        int orient;
+        switch (surfaceRotation) {
+            case Surface.ROTATION_0:
+                orient = pjmedia_orient.PJMEDIA_ORIENT_ROTATE_270DEG;
+                break;
+            case Surface.ROTATION_90:
+                orient = pjmedia_orient.PJMEDIA_ORIENT_NATURAL;
+                break;
+            case Surface.ROTATION_180:
+                orient = pjmedia_orient.PJMEDIA_ORIENT_ROTATE_90DEG;
+                break;
+            case Surface.ROTATION_270:
+                orient = pjmedia_orient.PJMEDIA_ORIENT_ROTATE_180DEG;
+                break;
+            default:
+                orient = pjmedia_orient.PJMEDIA_ORIENT_UNKNOWN;
+                break;
+        }
+        try {
+            endpoint.vidDevManager().setCaptureOrient(currentCaptureDevId, orient, true);
+        } catch (Exception e) {
+            Log.w(TAG, "Error setting capture orientation: " + e.getMessage());
         }
     }
 
@@ -827,14 +1159,39 @@ public class JioSipManager {
     public void handleIncomingCall(JioPjsipCall call) {
         this.activeCall = call;
         this.isCallActive = true;
+        this.isCameraEnabled = false;
         try {
             CallInfo ci = call.getInfo();
             String remoteUri = ci.getRemoteUri();
+            this.isActiveCallVideo = ci.getRemVideoCount() > 0;
             this.activeCallNumber = JioCallLogHelper.normalizeNumber(extractNumberFromUri(remoteUri));
+            Log.i(TAG, "Incoming call from " + activeCallNumber + " (video=" + isActiveCallVideo + ")");
             notifyIncomingCall(activeCallNumber, activeCallNumber);
         } catch (Exception e) {
             Log.e(TAG, "Error handling incoming call: " + e.getMessage(), e);
         }
+    }
+
+    public void handleVideoMediaAvailable(JioPjsipCall call, VideoWindow remoteWindow,
+                                          VideoWindow localPreviewWindow, boolean isCameraActive) {
+        if (activeCall != null && call != activeCall) return;
+        this.isActiveCallVideo = true;
+        this.isCameraEnabled = isCameraActive;
+        notifyVideoMediaAvailable(remoteWindow, localPreviewWindow, isCameraActive);
+    }
+
+    public void handleRemoteVideoSizeChanged(JioPjsipCall call, int width, int height,
+                                             VideoWindow remoteWindow, VideoWindow localPreviewWindow,
+                                             boolean isCameraActive) {
+        if (activeCall != null && call != activeCall) return;
+        notifyVideoMediaAvailable(remoteWindow, localPreviewWindow, isCameraActive);
+        notifyRemoteVideoSizeChanged(width, height);
+    }
+
+    public void handleVideoStopped(JioPjsipCall call) {
+        if (activeCall != null && call != activeCall) return;
+        this.isCameraEnabled = false;
+        notifyVideoStopped();
     }
 
     public void handleCallState(JioPjsipCall call, int state, String reason, String remoteUri) {
@@ -866,9 +1223,14 @@ public class JioSipManager {
             notifyCallEstablished();
         } else if (state == pjsip_inv_state.PJSIP_INV_STATE_DISCONNECTED) {
             isCallActive = false;
+            isActiveCallVideo = false;
+            isCameraEnabled = false;
+            usingTelecomCall = false;
             if (call != null) {
+                call.stopVideoMedia();
                 call.disconnectMedia();
             }
+            notifyVideoStopped();
             notifyCallTerminated(reason != null && !reason.isEmpty() ? reason : "Call Terminated");
             if (activeCall == call) {
                 activeCall = null;
@@ -894,74 +1256,98 @@ public class JioSipManager {
 
     // --- Listener Notifications ---
 
+    private List<JioRegistrationListener> getRegListenersSnapshot() {
+        synchronized (regListeners) {
+            return new ArrayList<>(regListeners);
+        }
+    }
+
+    private List<JioCallListener> getCallListenersSnapshot() {
+        synchronized (callListeners) {
+            return new ArrayList<>(callListeners);
+        }
+    }
+
+    private List<JioVideoListener> getVideoListenersSnapshot() {
+        synchronized (videoListeners) {
+            return new ArrayList<>(videoListeners);
+        }
+    }
+
     private void notifyRegistrationProgress() {
         mainHandler.post(() -> {
-            synchronized (regListeners) {
-                for (JioRegistrationListener l : regListeners) l.onRegistrationProgress();
-            }
+            for (JioRegistrationListener l : getRegListenersSnapshot()) l.onRegistrationProgress();
         });
     }
 
     private void notifyRegistered() {
         mainHandler.post(() -> {
-            synchronized (regListeners) {
-                for (JioRegistrationListener l : regListeners) l.onRegistered();
-            }
+            for (JioRegistrationListener l : getRegListenersSnapshot()) l.onRegistered();
         });
     }
 
     private void notifyRegistrationFailed(int code, String reason) {
         mainHandler.post(() -> {
-            synchronized (regListeners) {
-                for (JioRegistrationListener l : regListeners) l.onRegistrationFailed(code, reason);
-            }
+            for (JioRegistrationListener l : getRegListenersSnapshot()) l.onRegistrationFailed(code, reason);
         });
     }
 
     private void notifyUnregistered() {
         mainHandler.post(() -> {
-            synchronized (regListeners) {
-                for (JioRegistrationListener l : regListeners) l.onUnregistered();
-            }
+            for (JioRegistrationListener l : getRegListenersSnapshot()) l.onUnregistered();
         });
     }
 
     private void notifyIncomingCall(String number, String name) {
         mainHandler.post(() -> {
-            synchronized (callListeners) {
-                for (JioCallListener l : callListeners) l.onCallIncoming(number, name);
-            }
+            for (JioCallListener l : getCallListenersSnapshot()) l.onCallIncoming(number, name);
         });
     }
 
     private void notifyCallConnecting() {
         mainHandler.post(() -> {
-            synchronized (callListeners) {
-                for (JioCallListener l : callListeners) l.onCallConnecting();
-            }
+            for (JioCallListener l : getCallListenersSnapshot()) l.onCallConnecting();
         });
     }
 
     private void notifyCallRinging() {
         mainHandler.post(() -> {
-            synchronized (callListeners) {
-                for (JioCallListener l : callListeners) l.onCallRinging();
-            }
+            for (JioCallListener l : getCallListenersSnapshot()) l.onCallRinging();
         });
     }
 
     private void notifyCallEstablished() {
         mainHandler.post(() -> {
-            synchronized (callListeners) {
-                for (JioCallListener l : callListeners) l.onCallEstablished();
-            }
+            for (JioCallListener l : getCallListenersSnapshot()) l.onCallEstablished();
         });
     }
 
     private void notifyCallTerminated(String reason) {
         mainHandler.post(() -> {
-            synchronized (callListeners) {
-                for (JioCallListener l : callListeners) l.onCallTerminated(reason);
+            for (JioCallListener l : getCallListenersSnapshot()) l.onCallTerminated(reason);
+        });
+    }
+
+    private void notifyVideoMediaAvailable(VideoWindow remoteWindow, VideoWindow localPreviewWindow, boolean isCameraActive) {
+        mainHandler.post(() -> {
+            for (JioVideoListener l : getVideoListenersSnapshot()) {
+                l.onVideoMediaAvailable(remoteWindow, localPreviewWindow, isCameraActive);
+            }
+        });
+    }
+
+    private void notifyRemoteVideoSizeChanged(int width, int height) {
+        mainHandler.post(() -> {
+            for (JioVideoListener l : getVideoListenersSnapshot()) {
+                l.onRemoteVideoSizeChanged(width, height);
+            }
+        });
+    }
+
+    private void notifyVideoStopped() {
+        mainHandler.post(() -> {
+            for (JioVideoListener l : getVideoListenersSnapshot()) {
+                l.onVideoStopped();
             }
         });
     }
@@ -970,12 +1356,44 @@ public class JioSipManager {
         return currentAccount;
     }
 
+    public JioPjsipCall getActiveCall() {
+        return activeCall;
+    }
+
     public boolean isRegistered() {
         return isRegistered;
     }
 
     public boolean isCallActive() {
         return isCallActive;
+    }
+
+    public boolean isActiveCallVideo() {
+        return isActiveCallVideo;
+    }
+
+    public boolean isCameraEnabled() {
+        return isCameraEnabled;
+    }
+
+    public void setUsingTelecomCall(boolean usingTelecom) {
+        this.usingTelecomCall = usingTelecom;
+    }
+
+    public boolean isUsingTelecomCall() {
+        return usingTelecomCall;
+    }
+
+    public int getCurrentCaptureDeviceId() {
+        return currentCaptureDevId;
+    }
+
+    public int getFrontCameraDevId() {
+        return frontCamDevId;
+    }
+
+    public int getBackCameraDevId() {
+        return backCamDevId;
     }
 
     public String getActiveCallNumber() {

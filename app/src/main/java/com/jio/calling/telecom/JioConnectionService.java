@@ -9,13 +9,14 @@ import android.telecom.ConnectionRequest;
 import android.telecom.ConnectionService;
 import android.telecom.PhoneAccountHandle;
 import android.telecom.TelecomManager;
+import android.telecom.VideoProfile;
 import android.util.Log;
 
 import com.jio.calling.sip.JioSipManager;
 
 /**
  * Android Telecom ConnectionService for Android 6.0+ (API 23+).
- * Binds with Android OS Telecom system to route outgoing/incoming VoIP calls through Jio Landline.
+ * Binds with Android OS Telecom system to route outgoing/incoming voice and video calls through Jio Landline.
  */
 @TargetApi(Build.VERSION_CODES.M)
 public class JioConnectionService extends ConnectionService {
@@ -23,7 +24,10 @@ public class JioConnectionService extends ConnectionService {
 
     @Override
     public Connection onCreateOutgoingConnection(PhoneAccountHandle connectionManagerPhoneAccount, ConnectionRequest request) {
-        Log.i(TAG, "onCreateOutgoingConnection requested: " + (request != null ? request.getAddress() : "null"));
+        int videoState = request != null ? request.getVideoState() : VideoProfile.STATE_AUDIO_ONLY;
+        boolean isVideo = VideoProfile.isVideo(videoState);
+        Log.i(TAG, "onCreateOutgoingConnection requested: " + (request != null ? request.getAddress() : "null")
+                + " (video=" + isVideo + ")");
 
         String number = "";
         if (request != null && request.getAddress() != null) {
@@ -31,12 +35,13 @@ public class JioConnectionService extends ConnectionService {
         }
 
         JioConnection connection = new JioConnection(this, number, false);
+        connection.setVideoState(isVideo ? VideoProfile.STATE_BIDIRECTIONAL : VideoProfile.STATE_AUDIO_ONLY);
         connection.setInitializing();
         connection.setDialing();
 
-        // Initiate SIP call via JioSipManager
         JioSipManager sipManager = JioSipManager.getInstance(this);
-        sipManager.makeCall(number);
+        sipManager.setUsingTelecomCall(true);
+        sipManager.makeCall(number, isVideo);
 
         return connection;
     }
@@ -47,6 +52,7 @@ public class JioConnectionService extends ConnectionService {
 
         String number = "Unknown";
         String name = "Jio Landline";
+        boolean isVideo = false;
 
         if (request != null && request.getExtras() != null) {
             Bundle extras = request.getExtras();
@@ -57,11 +63,20 @@ public class JioConnectionService extends ConnectionService {
             if (extras.containsKey("REMOTE_NAME")) {
                 name = extras.getString("REMOTE_NAME");
             }
+            isVideo = extras.getBoolean("IS_VIDEO", false)
+                    || VideoProfile.isVideo(extras.getInt(TelecomManager.EXTRA_INCOMING_VIDEO_STATE, VideoProfile.STATE_AUDIO_ONLY));
         }
+
+        JioSipManager sipManager = JioSipManager.getInstance(this);
+        if (!isVideo && sipManager.isActiveCallVideo()) {
+            isVideo = true;
+        }
+        sipManager.setUsingTelecomCall(true);
 
         JioConnection connection = new JioConnection(this, number, true);
         connection.setCallerDisplayName(name, TelecomManager.PRESENTATION_ALLOWED);
         connection.setAddress(Uri.fromParts("tel", number, null), TelecomManager.PRESENTATION_ALLOWED);
+        connection.setVideoState(isVideo ? VideoProfile.STATE_BIDIRECTIONAL : VideoProfile.STATE_AUDIO_ONLY);
         connection.setRinging();
 
         return connection;

@@ -55,6 +55,7 @@ public class JioSipService extends Service implements JioRegistrationListener, J
     public static final String ACTION_ANSWER_CALL = "com.jio.calling.action.ANSWER_CALL";
     public static final String ACTION_SWITCH_WIFI = "com.jio.calling.action.SWITCH_WIFI";
     public static final String EXTRA_PHONE_NUMBER = "extra_phone_number";
+    public static final String EXTRA_IS_VIDEO = "extra_is_video";
     public static final String EXTRA_SSID = "extra_ssid";
     private static final String ACTION_KEEPALIVE_ALARM = "com.jio.calling.action.KEEPALIVE_ALARM";
 
@@ -75,7 +76,7 @@ public class JioSipService extends Service implements JioRegistrationListener, J
         Log.i(TAG, "Creating JioSipService");
 
         createNotificationChannel();
-        startForeground(NOTIFICATION_ID, buildNotification("Starting Jio Landline..."));
+        safeStartForeground(NOTIFICATION_ID, buildNotification("Starting Jio Landline..."));
 
         initLocks();
         acquireWifiLockIfConnected();
@@ -125,9 +126,11 @@ public class JioSipService extends Service implements JioRegistrationListener, J
                 return START_STICKY;
             } else if (ACTION_MAKE_CALL.equals(action)) {
                 String number = intent.getStringExtra(EXTRA_PHONE_NUMBER);
+                boolean isVideo = intent.getBooleanExtra(EXTRA_IS_VIDEO, false);
                 if (number != null && !number.isEmpty()) {
                     acquireIncomingWakeLock();
-                    sipManager.makeCall(number);
+                    sipManager.setUsingTelecomCall(false);
+                    sipManager.makeCall(number, isVideo);
                 }
                 return START_STICKY;
             } else if (ACTION_HANGUP_CALL.equals(action)) {
@@ -537,18 +540,30 @@ public class JioSipService extends Service implements JioRegistrationListener, J
 
     private void safeStartForeground(int id, Notification notification) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            int baseType = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL;
             try {
-                int type = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL;
-                if (Build.VERSION.SDK_INT >= 34) { // Android 14+
+                int type = baseType;
+                if (Build.VERSION.SDK_INT >= 34 && sipManager != null && sipManager.isCallActive()) {
                     if (androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.RECORD_AUDIO)
                             == android.content.pm.PackageManager.PERMISSION_GRANTED) {
                         type |= android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+                    }
+                    if (sipManager.isCameraEnabled()
+                            && androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.CAMERA)
+                            == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                        type |= android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
                     }
                 }
                 startForeground(id, notification, type);
                 return;
             } catch (Exception e) {
-                Log.w(TAG, "Could not startForeground with types: " + e.getMessage());
+                Log.w(TAG, "Could not startForeground with mic/camera types: " + e.getMessage());
+                try {
+                    startForeground(id, notification, baseType);
+                    return;
+                } catch (Exception fallbackEx) {
+                    Log.w(TAG, "Could not startForeground with phoneCall type: " + fallbackEx.getMessage());
+                }
             }
         }
         startForeground(id, notification);
@@ -626,23 +641,31 @@ public class JioSipService extends Service implements JioRegistrationListener, J
     // --- JioCallListener ---
     @Override
     public void onCallIncoming(String remoteNumber, String remoteDisplayName) {
-        Log.i(TAG, "Incoming call received: " + remoteNumber + " (" + remoteDisplayName + ")");
+        boolean isVideo = sipManager != null && sipManager.isActiveCallVideo();
+        Log.i(TAG, "Incoming call received: " + remoteNumber + " (" + remoteDisplayName + "), video=" + isVideo);
 
         acquireIncomingWakeLock();
 
         // If Telecom integration and System In-Call UI is enabled on Android 6.0+, route through Telecom
-        if (JioTelecomManager.isSupported() && AppPreferences.isTelecomEnabled(this) && AppPreferences.isUseTelecomUiEnabled(this)) {
-            boolean handled = JioTelecomManager.addNewIncomingCall(this, remoteNumber, remoteDisplayName);
+        if (JioTelecomManager.isSupported() && AppPreferences.isTelecomEnabled(this)
+                && AppPreferences.isUseTelecomUiEnabled(this)
+                && JioTelecomManager.isPhoneAccountEnabled(this)) {
+            boolean handled = JioTelecomManager.addNewIncomingCall(this, remoteNumber, remoteDisplayName, isVideo);
             if (handled) {
                 Log.i(TAG, "Incoming call routed via Android Telecom system UI");
                 return;
             }
         }
 
-        // Default / Legacy / KitKat UI: launch IncomingCallActivity overlay
+        if (sipManager != null) {
+            sipManager.setUsingTelecomCall(false);
+        }
+
+        // Default / Legacy / Custom UI: launch IncomingCallActivity overlay
         Intent incoming = new Intent(this, IncomingCallActivity.class);
         incoming.putExtra("REMOTE_NUMBER", remoteNumber);
         incoming.putExtra("REMOTE_NAME", remoteDisplayName);
+        incoming.putExtra("IS_VIDEO", isVideo);
         incoming.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         startActivity(incoming);
     }
@@ -650,12 +673,15 @@ public class JioSipService extends Service implements JioRegistrationListener, J
     @Override
     public void onCallConnecting() {
         acquireCallWakeLock();
-        if (com.jio.calling.telecom.JioTelecomManager.isSupported() && AppPreferences.isUseTelecomUiEnabled(this)) {
-            Log.i(TAG, "onCallConnecting: System Telecom In-Call UI is enabled, skipping InCallActivity");
+        if (sipManager != null && sipManager.isUsingTelecomCall()
+                && com.jio.calling.telecom.JioTelecomManager.isSupported()
+                && AppPreferences.isUseTelecomUiEnabled(this)) {
+            Log.i(TAG, "onCallConnecting: System Telecom In-Call UI is active, skipping InCallActivity");
             return;
         }
         Intent inCall = new Intent(this, InCallActivity.class);
-        inCall.putExtra(InCallActivity.EXTRA_NUMBER, sipManager.getActiveCallNumber());
+        inCall.putExtra(InCallActivity.EXTRA_NUMBER, sipManager != null ? sipManager.getActiveCallNumber() : "");
+        inCall.putExtra(InCallActivity.EXTRA_IS_VIDEO, sipManager != null && sipManager.isActiveCallVideo());
         inCall.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         startActivity(inCall);
     }
@@ -666,11 +692,16 @@ public class JioSipService extends Service implements JioRegistrationListener, J
 
     @Override public void onCallEstablished() {
         acquireCallWakeLock();
+        updateNotification("In call...");
     }
 
     @Override public void onCallTerminated(String reason) {
         Log.i(TAG, "Call terminated in service: " + reason);
         releaseCallWakeLock();
+        if (sipManager != null && sipManager.isRegistered()) {
+            String number = sipManager.getCurrentAccount() != null ? sipManager.getCurrentAccount().getMsisdn() : "";
+            updateNotification("Connected: " + number);
+        }
     }
 
     @Override

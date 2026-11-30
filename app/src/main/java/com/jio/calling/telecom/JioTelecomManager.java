@@ -11,6 +11,7 @@ import android.os.Bundle;
 import android.telecom.PhoneAccount;
 import android.telecom.PhoneAccountHandle;
 import android.telecom.TelecomManager;
+import android.telecom.VideoProfile;
 import android.util.Log;
 
 import com.jio.calling.model.JioAccount;
@@ -78,16 +79,24 @@ public class JioTelecomManager {
      * Notifies Android Telecom of an incoming call, launching the system incoming call UI.
      */
     public static boolean addNewIncomingCall(Context context, String remoteNumber, String remoteName) {
+        return addNewIncomingCall(context, remoteNumber, remoteName, false);
+    }
+
+    public static boolean addNewIncomingCall(Context context, String remoteNumber, String remoteName, boolean isVideo) {
         if (!isSupported()) return false;
-        return Api23Impl.addNewIncomingCall(context, remoteNumber, remoteName);
+        return Api23Impl.addNewIncomingCall(context, remoteNumber, remoteName, isVideo);
     }
 
     /**
      * Places an outgoing call through Android Telecom using the registered Jio PhoneAccount.
      */
     public static boolean placeCall(Context context, String number) {
+        return placeCall(context, number, false);
+    }
+
+    public static boolean placeCall(Context context, String number, boolean isVideo) {
         if (!isSupported()) return false;
-        return Api23Impl.placeCall(context, number);
+        return Api23Impl.placeCall(context, number, isVideo);
     }
 
     /**
@@ -114,8 +123,13 @@ public class JioTelecomManager {
                         ? account.getMsisdn()
                         : "Jio Landline";
 
+                int capabilities = PhoneAccount.CAPABILITY_CALL_PROVIDER | PhoneAccount.CAPABILITY_VIDEO_CALLING;
+                if (Build.VERSION.SDK_INT >= 28) {
+                    capabilities |= PhoneAccount.CAPABILITY_SUPPORTS_VIDEO_CALLING;
+                }
+
                 PhoneAccount.Builder builder = PhoneAccount.builder(handle, "Jio Landline (" + number + ")")
-                        .setCapabilities(PhoneAccount.CAPABILITY_CALL_PROVIDER)
+                        .setCapabilities(capabilities)
                         .setAddress(Uri.fromParts("tel", number, null))
                         .setSubscriptionAddress(Uri.fromParts("tel", number, null))
                         .setShortDescription("JioFiber VoIP Landline")
@@ -193,7 +207,7 @@ public class JioTelecomManager {
             }
         }
 
-        static boolean addNewIncomingCall(Context context, String remoteNumber, String remoteName) {
+        static boolean addNewIncomingCall(Context context, String remoteNumber, String remoteName, boolean isVideo) {
             try {
                 TelecomManager tm = (TelecomManager) context.getSystemService(Context.TELECOM_SERVICE);
                 if (tm == null) return false;
@@ -203,12 +217,15 @@ public class JioTelecomManager {
                 Uri callerUri = Uri.fromParts("tel", remoteNumber != null ? remoteNumber : "", null);
                 extras.putParcelable(TelecomManager.EXTRA_INCOMING_CALL_ADDRESS, callerUri);
                 extras.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle);
+                extras.putInt(TelecomManager.EXTRA_INCOMING_VIDEO_STATE,
+                        isVideo ? VideoProfile.STATE_BIDIRECTIONAL : VideoProfile.STATE_AUDIO_ONLY);
+                extras.putBoolean("IS_VIDEO", isVideo);
                 if (remoteName != null) {
                     extras.putString("REMOTE_NAME", remoteName);
                 }
 
                 tm.addNewIncomingCall(handle, extras);
-                Log.i(TAG, "Successfully injected incoming call into TelecomManager: " + remoteNumber);
+                Log.i(TAG, "Successfully injected incoming call into TelecomManager: " + remoteNumber + " (video=" + isVideo + ")");
                 return true;
             } catch (Exception e) {
                 Log.e(TAG, "Failed to inject incoming call into TelecomManager: " + e.getMessage(), e);
@@ -216,7 +233,7 @@ public class JioTelecomManager {
             }
         }
 
-        static boolean placeCall(Context context, String number) {
+        static boolean placeCall(Context context, String number, boolean isVideo) {
             try {
                 TelecomManager tm = (TelecomManager) context.getSystemService(Context.TELECOM_SERVICE);
                 if (tm == null) return false;
@@ -224,9 +241,12 @@ public class JioTelecomManager {
                 PhoneAccountHandle handle = getHandle(context);
                 Bundle extras = new Bundle();
                 extras.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle);
+                if (isVideo) {
+                    extras.putInt(TelecomManager.EXTRA_START_CALL_WITH_VIDEO_STATE, VideoProfile.STATE_BIDIRECTIONAL);
+                }
                 Uri uri = Uri.fromParts("tel", number != null ? number : "", null);
                 tm.placeCall(uri, extras);
-                Log.i(TAG, "Successfully placed call via TelecomManager to: " + number);
+                Log.i(TAG, "Successfully placed call via TelecomManager to: " + number + " (video=" + isVideo + ")");
                 return true;
             } catch (Exception e) {
                 Log.e(TAG, "Failed to placeCall via TelecomManager: " + e.getMessage(), e);
