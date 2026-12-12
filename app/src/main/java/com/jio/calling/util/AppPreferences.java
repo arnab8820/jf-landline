@@ -58,10 +58,7 @@ public class AppPreferences {
      * Default: true on API 23+, false on older versions.
      */
     public static boolean isUseTelecomUiEnabled(Context context) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
-            return false;
-        }
-        return getPrefs(context).getBoolean(KEY_USE_TELECOM_UI, true);
+        return getPrefs(context).getBoolean(KEY_USE_TELECOM_UI, false);
     }
 
     public static void setUseTelecomUiEnabled(Context context, boolean enabled) {

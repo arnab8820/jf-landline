@@ -32,6 +32,7 @@ import com.jio.calling.util.JioCallLogHelper;
 public class InCallActivity extends Activity implements JioCallListener {
     public static final String EXTRA_NUMBER = "extra_number";
     public static final String EXTRA_IS_INCOMING = "extra_is_incoming";
+    public static final String EXTRA_ANSWER_ON_START = "extra_answer_on_start";
 
     private TextView tvCallNumber;
     private TextView tvCallStatus;
@@ -111,6 +112,14 @@ public class InCallActivity extends Activity implements JioCallListener {
 
         setupControls();
         setupDtmfPad();
+
+        if (getIntent().getBooleanExtra(EXTRA_ANSWER_ON_START, false)) {
+            android.app.NotificationManager nm = (android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.cancel(1002);
+            }
+            sipManager.answerCall();
+        }
     }
 
     @Override
@@ -128,6 +137,13 @@ public class InCallActivity extends Activity implements JioCallListener {
         tvCallStatus.removeCallbacks(finishRunnable);
         btnEndCall.setEnabled(true);
         tvCallStatus.setText(isIncoming ? "Connecting..." : "Calling...");
+        if (intent != null && intent.getBooleanExtra(EXTRA_ANSWER_ON_START, false)) {
+            android.app.NotificationManager nm = (android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.cancel(1002);
+            }
+            sipManager.answerCall();
+        }
     }
 
     private void setupControls() {

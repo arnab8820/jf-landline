@@ -46,7 +46,9 @@ import com.jio.calling.util.AppPreferences;
 public class JioSipService extends Service implements JioRegistrationListener, JioCallListener {
     private static final String TAG = "JioSipService";
     private static final int NOTIFICATION_ID = 1001;
+    private static final int INCOMING_NOTIFICATION_ID = 1002;
     private static final String CHANNEL_ID = "jio_landline_service";
+    private static final String INCOMING_CHANNEL_ID = "jio_incoming_calls";
 
     public static final String ACTION_START = "com.jio.calling.action.START";
     public static final String ACTION_STOP = "com.jio.calling.action.STOP";
@@ -132,10 +134,12 @@ public class JioSipService extends Service implements JioRegistrationListener, J
                 return START_STICKY;
             } else if (ACTION_HANGUP_CALL.equals(action)) {
                 Log.i(TAG, "ACTION_HANGUP_CALL received");
+                cancelIncomingNotification();
                 sipManager.hangupCall();
                 return START_STICKY;
             } else if (ACTION_ANSWER_CALL.equals(action)) {
                 Log.i(TAG, "ACTION_ANSWER_CALL received");
+                cancelIncomingNotification();
                 sipManager.answerCall();
                 return START_STICKY;
             } else if ("com.jio.calling.TEST_INCOMING".equals(action)) {
@@ -639,16 +643,90 @@ public class JioSipService extends Service implements JioRegistrationListener, J
             }
         }
 
-        // Default / Legacy / KitKat UI: launch IncomingCallActivity overlay
+        // Default / Legacy / KitKat UI: show full-screen incoming call notification + activity
         Intent incoming = new Intent(this, IncomingCallActivity.class);
         incoming.putExtra("REMOTE_NUMBER", remoteNumber);
         incoming.putExtra("REMOTE_NAME", remoteDisplayName);
         incoming.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        startActivity(incoming);
+
+        showIncomingCallNotification(remoteNumber, remoteDisplayName, incoming);
+
+        try {
+            startActivity(incoming);
+        } catch (Exception e) {
+            Log.w(TAG, "Direct startActivity blocked; relying on fullScreenIntent: " + e.getMessage());
+        }
+    }
+
+    private void showIncomingCallNotification(String remoteNumber, String remoteDisplayName, Intent incomingIntent) {
+        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (nm.getNotificationChannel(INCOMING_CHANNEL_ID) == null) {
+                NotificationChannel ch = new NotificationChannel(
+                        INCOMING_CHANNEL_ID,
+                        "Incoming Landline Calls",
+                        NotificationManager.IMPORTANCE_HIGH
+                );
+                ch.setDescription("Full-screen alerts for incoming Jio Landline calls");
+                ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                nm.createNotificationChannel(ch);
+            }
+        }
+
+        int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            piFlags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+
+        PendingIntent fullScreenPi = PendingIntent.getActivity(this, INCOMING_NOTIFICATION_ID, incomingIntent, piFlags);
+
+        Intent answerIntent = new Intent(this, InCallActivity.class);
+        answerIntent.putExtra(InCallActivity.EXTRA_NUMBER, remoteNumber);
+        answerIntent.putExtra(InCallActivity.EXTRA_IS_INCOMING, true);
+        answerIntent.putExtra(InCallActivity.EXTRA_ANSWER_ON_START, true);
+        answerIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent answerPi = PendingIntent.getActivity(this, INCOMING_NOTIFICATION_ID + 1, answerIntent, piFlags);
+
+        Intent declineIntent = new Intent(this, JioSipService.class);
+        declineIntent.setAction(ACTION_HANGUP_CALL);
+        PendingIntent declinePi = PendingIntent.getService(this, INCOMING_NOTIFICATION_ID + 2, declineIntent, piFlags);
+
+        String callerTitle = (remoteDisplayName != null && !remoteDisplayName.isEmpty())
+                ? remoteDisplayName
+                : (remoteNumber != null && !remoteNumber.isEmpty() ? remoteNumber : "Unknown Caller");
+        String callerText = (remoteNumber != null && !remoteNumber.isEmpty() && !remoteNumber.equals(callerTitle))
+                ? ("Incoming Jio Landline call • " + remoteNumber)
+                : "Incoming Jio Landline call";
+
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(this, INCOMING_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.sym_call_incoming)
+                .setContentTitle(callerTitle)
+                .setContentText(callerText)
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setCategory(NotificationCompat.CATEGORY_CALL)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setOngoing(true)
+                .setAutoCancel(true)
+                .setFullScreenIntent(fullScreenPi, true)
+                .setContentIntent(fullScreenPi)
+                .addAction(android.R.drawable.sym_action_call, "Answer", answerPi)
+                .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Decline", declinePi);
+
+        nm.notify(INCOMING_NOTIFICATION_ID, builder.build());
+    }
+
+    private void cancelIncomingNotification() {
+        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm != null) {
+            nm.cancel(INCOMING_NOTIFICATION_ID);
+        }
     }
 
     @Override
     public void onCallConnecting() {
+        cancelIncomingNotification();
         acquireCallWakeLock();
         if (com.jio.calling.telecom.JioTelecomManager.isSupported() && AppPreferences.isUseTelecomUiEnabled(this)) {
             Log.i(TAG, "onCallConnecting: System Telecom In-Call UI is enabled, skipping InCallActivity");
@@ -665,11 +743,13 @@ public class JioSipService extends Service implements JioRegistrationListener, J
     }
 
     @Override public void onCallEstablished() {
+        cancelIncomingNotification();
         acquireCallWakeLock();
     }
 
     @Override public void onCallTerminated(String reason) {
         Log.i(TAG, "Call terminated in service: " + reason);
+        cancelIncomingNotification();
         releaseCallWakeLock();
     }
 
