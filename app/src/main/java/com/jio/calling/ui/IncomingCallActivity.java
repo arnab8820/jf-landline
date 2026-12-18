@@ -15,6 +15,8 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.TextView;
 
+import androidx.core.content.ContextCompat;
+
 import com.jio.calling.R;
 import com.jio.calling.sip.JioCallListener;
 import com.jio.calling.sip.JioSipManager;
@@ -22,14 +24,16 @@ import com.jio.calling.util.JioCallLogHelper;
 
 /**
  * Incoming call screen.
- * Displays on top of the Android lockscreen, rings, and provides Accept and Decline actions.
+ * Displays on top of the Android lockscreen, rings, and provides Decline, Audio Answer, and Video Answer actions.
  */
 public class IncomingCallActivity extends Activity implements JioCallListener {
     private static final String TAG = "IncomingCallActivity";
 
+    private TextView tvIncomingTitle;
     private TextView tvCallerNumber;
     private TextView tvCallerName;
     private Button btnAnswer;
+    private Button btnAnswerVideo;
     private Button btnDecline;
 
     private Ringtone ringtone;
@@ -37,6 +41,7 @@ public class IncomingCallActivity extends Activity implements JioCallListener {
     private JioSipManager sipManager;
     private String remoteNumber;
     private String remoteName;
+    private boolean isIncomingVideo = false;
     private long callReceiveTime = 0;
     private boolean isHandled = false;
 
@@ -46,7 +51,6 @@ public class IncomingCallActivity extends Activity implements JioCallListener {
 
         callReceiveTime = System.currentTimeMillis();
 
-        // Turn screen on and display over keyguard/lockscreen on KitKat
         getWindow().addFlags(
                 WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED |
                 WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD |
@@ -56,9 +60,11 @@ public class IncomingCallActivity extends Activity implements JioCallListener {
 
         setContentView(R.layout.activity_incoming_call);
 
+        tvIncomingTitle = findViewById(R.id.tv_incoming_title);
         tvCallerNumber = findViewById(R.id.tv_caller_number);
         tvCallerName = findViewById(R.id.tv_caller_name);
         btnAnswer = findViewById(R.id.btn_answer);
+        btnAnswerVideo = findViewById(R.id.btn_answer_video);
         btnDecline = findViewById(R.id.btn_decline);
 
         remoteNumber = JioCallLogHelper.normalizeNumber(getIntent().getStringExtra("REMOTE_NUMBER"));
@@ -70,36 +76,31 @@ public class IncomingCallActivity extends Activity implements JioCallListener {
         sipManager = JioSipManager.getInstance(this);
         sipManager.addCallListener(this);
 
+        isIncomingVideo = getIntent().getBooleanExtra("IS_VIDEO", false) || sipManager.isActiveCallVideo();
+        if (isIncomingVideo) {
+            tvIncomingTitle.setText("Incoming Jio Video Call");
+            btnAnswer.setText("Audio");
+            btnAnswer.setBackgroundColor(ContextCompat.getColor(this, R.color.accent_blue));
+            btnAnswerVideo.setVisibility(View.VISIBLE);
+        } else {
+            tvIncomingTitle.setText("Incoming Jio Call");
+            btnAnswer.setText("Answer");
+            btnAnswerVideo.setVisibility(View.GONE);
+        }
+
         startRinging();
 
-        btnAnswer.setOnClickListener(v -> {
-            if (isHandled) return;
-            isHandled = true;
-            btnAnswer.setEnabled(false);
-            btnDecline.setEnabled(false);
-
-            stopRinging();
-            try {
-                sipManager.answerCall();
-            } catch (Exception e) {
-                Log.e(TAG, "Error answering call: " + e.getMessage(), e);
-            }
-
-            Intent inCall = new Intent(this, InCallActivity.class);
-            inCall.putExtra(InCallActivity.EXTRA_NUMBER, remoteNumber);
-            inCall.putExtra(InCallActivity.EXTRA_IS_INCOMING, true);
-            startActivity(inCall);
-            finish();
-        });
+        btnAnswer.setOnClickListener(v -> acceptCall(false));
+        btnAnswerVideo.setOnClickListener(v -> acceptCall(true));
 
         btnDecline.setOnClickListener(v -> {
             if (isHandled) return;
             isHandled = true;
             btnAnswer.setEnabled(false);
+            btnAnswerVideo.setEnabled(false);
             btnDecline.setEnabled(false);
 
             stopRinging();
-            // Log declined call as MISSED_TYPE in native CallLog
             JioCallLogHelper.logCall(this, remoteNumber != null ? remoteNumber : "Unknown",
                     CallLog.Calls.MISSED_TYPE, callReceiveTime, 0);
 
@@ -110,6 +111,28 @@ public class IncomingCallActivity extends Activity implements JioCallListener {
             }
             finish();
         });
+    }
+
+    private void acceptCall(boolean withVideo) {
+        if (isHandled) return;
+        isHandled = true;
+        btnAnswer.setEnabled(false);
+        btnAnswerVideo.setEnabled(false);
+        btnDecline.setEnabled(false);
+
+        stopRinging();
+        try {
+            sipManager.answerCall(withVideo);
+        } catch (Exception e) {
+            Log.e(TAG, "Error answering call: " + e.getMessage(), e);
+        }
+
+        Intent inCall = new Intent(this, InCallActivity.class);
+        inCall.putExtra(InCallActivity.EXTRA_NUMBER, remoteNumber);
+        inCall.putExtra(InCallActivity.EXTRA_IS_INCOMING, true);
+        inCall.putExtra(InCallActivity.EXTRA_IS_VIDEO, withVideo);
+        startActivity(inCall);
+        finish();
     }
 
     private void startRinging() {
@@ -161,7 +184,6 @@ public class IncomingCallActivity extends Activity implements JioCallListener {
         runOnUiThread(() -> {
             if (!isHandled) {
                 isHandled = true;
-                // Caller terminated call before user answered -> log MISSED_TYPE
                 JioCallLogHelper.logCall(this, remoteNumber != null ? remoteNumber : "Unknown",
                         CallLog.Calls.MISSED_TYPE, callReceiveTime, 0);
             }
@@ -184,4 +206,3 @@ public class IncomingCallActivity extends Activity implements JioCallListener {
         }
     }
 }
-

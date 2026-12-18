@@ -1,223 +1,324 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:orientation="vertical"
-    android:background="@color/background"
-    android:paddingLeft="24dp"
-    android:paddingRight="24dp"
-    android:paddingTop="28dp"
-    android:paddingBottom="24dp"
-    android:gravity="center_horizontal">
+    android:background="@color/background">
 
-    <!-- Top: Caller Number -->
-    <TextView
-        android:id="@+id/tv_call_number"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:text="7044756295"
-        android:textColor="@color/text_primary"
-        android:textSize="28sp"
-        android:textStyle="bold"
-        android:gravity="center"
-        android:ellipsize="end"
-        android:singleLine="true" />
-
-    <!-- Call Status: "Calling...", "Ringing...", "Connected" -->
-    <TextView
-        android:id="@+id/tv_call_status"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:text="Calling..."
-        android:textColor="@color/text_secondary"
-        android:textSize="16sp"
-        android:layout_marginTop="4dp" />
-
-    <!-- Call Chronometer: "00:15" -->
-    <Chronometer
-        android:id="@+id/call_chronometer"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:textColor="@color/call_green"
-        android:textSize="22sp"
-        android:textStyle="bold"
-        android:layout_marginTop="4dp"
-        android:visibility="gone" />
-
-    <!-- Middle Section: Avatar (when dialpad hidden) -->
+    <!-- Background: Remote Video Surface -->
     <FrameLayout
-        android:id="@+id/avatar_container"
+        android:id="@+id/remote_video_container"
         android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
-        android:layout_gravity="center">
+        android:layout_height="match_parent"
+        android:background="#000000"
+        android:clipChildren="true"
+        android:visibility="gone">
 
-        <ImageView
-            android:layout_width="84dp"
-            android:layout_height="84dp"
-            android:layout_gravity="center"
-            android:src="@drawable/ic_in_call_avatar"
-            android:background="@drawable/bg_avatar_circle"
-            android:padding="20dp"
-            android:contentDescription="Avatar" />
+        <SurfaceView
+            android:id="@+id/surface_remote_video"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout_gravity="center" />
     </FrameLayout>
 
-    <!-- Middle Section: DTMF Dialpad (when dialpad toggled visible) -->
+    <!-- Foreground Call UI Overlay -->
     <LinearLayout
-        android:id="@+id/dtmf_grid"
         android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
+        android:layout_height="match_parent"
         android:orientation="vertical"
-        android:visibility="gone"
-        android:layout_marginTop="8dp"
-        android:layout_marginBottom="8dp">
+        android:paddingLeft="20dp"
+        android:paddingRight="20dp"
+        android:paddingTop="28dp"
+        android:paddingBottom="24dp"
+        android:gravity="center_horizontal">
 
-        <LinearLayout
+        <!-- Top: Caller Number -->
+        <TextView
+            android:id="@+id/tv_call_number"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="7044756295"
+            android:textColor="@color/text_primary"
+            android:textSize="28sp"
+            android:textStyle="bold"
+            android:shadowColor="#AA000000"
+            android:shadowRadius="4"
+            android:gravity="center"
+            android:ellipsize="end"
+            android:singleLine="true" />
+
+        <!-- Call Status: "Calling...", "Ringing...", "Connected" -->
+        <TextView
+            android:id="@+id/tv_call_status"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Calling..."
+            android:textColor="@color/text_secondary"
+            android:textSize="16sp"
+            android:shadowColor="#AA000000"
+            android:shadowRadius="4"
+            android:layout_marginTop="4dp" />
+
+        <!-- Call Chronometer: "00:15" -->
+        <Chronometer
+            android:id="@+id/call_chronometer"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textColor="@color/call_green"
+            android:textSize="22sp"
+            android:textStyle="bold"
+            android:shadowColor="#AA000000"
+            android:shadowRadius="4"
+            android:layout_marginTop="4dp"
+            android:visibility="gone" />
+
+        <!-- Middle Section: Avatar / Local PiP Preview / DTMF Dialpad -->
+        <FrameLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
-            android:orientation="horizontal">
-            <Button android:id="@+id/btn_dtmf_1" android:text="1" style="@style/DialpadRowBtn" />
-            <Button android:id="@+id/btn_dtmf_2" android:text="2" style="@style/DialpadRowBtn" />
-            <Button android:id="@+id/btn_dtmf_3" android:text="3" style="@style/DialpadRowBtn" />
-        </LinearLayout>
+            android:layout_marginTop="8dp"
+            android:layout_marginBottom="8dp">
 
+            <FrameLayout
+                android:id="@+id/avatar_container"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent">
+
+                <ImageView
+                    android:layout_width="84dp"
+                    android:layout_height="84dp"
+                    android:layout_gravity="center"
+                    android:src="@drawable/ic_in_call_avatar"
+                    android:background="@drawable/bg_avatar_circle"
+                    android:padding="20dp"
+                    android:contentDescription="Avatar" />
+            </FrameLayout>
+
+            <!-- Local Camera Preview (PiP) -->
+            <SurfaceView
+                android:id="@+id/surface_local_preview"
+                android:layout_width="108dp"
+                android:layout_height="144dp"
+                android:layout_gravity="top|end"
+                android:layout_marginTop="4dp"
+                android:layout_marginEnd="4dp"
+                android:layout_marginRight="4dp"
+                android:visibility="gone" />
+
+            <!-- DTMF Dialpad (when dialpad toggled visible) -->
+            <LinearLayout
+                android:id="@+id/dtmf_grid"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_weight="1"
+                    android:orientation="horizontal">
+                    <Button android:id="@+id/btn_dtmf_1" android:text="1" style="@style/DialpadRowBtn" />
+                    <Button android:id="@+id/btn_dtmf_2" android:text="2" style="@style/DialpadRowBtn" />
+                    <Button android:id="@+id/btn_dtmf_3" android:text="3" style="@style/DialpadRowBtn" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_weight="1"
+                    android:orientation="horizontal">
+                    <Button android:id="@+id/btn_dtmf_4" android:text="4" style="@style/DialpadRowBtn" />
+                    <Button android:id="@+id/btn_dtmf_5" android:text="5" style="@style/DialpadRowBtn" />
+                    <Button android:id="@+id/btn_dtmf_6" android:text="6" style="@style/DialpadRowBtn" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_weight="1"
+                    android:orientation="horizontal">
+                    <Button android:id="@+id/btn_dtmf_7" android:text="7" style="@style/DialpadRowBtn" />
+                    <Button android:id="@+id/btn_dtmf_8" android:text="8" style="@style/DialpadRowBtn" />
+                    <Button android:id="@+id/btn_dtmf_9" android:text="9" style="@style/DialpadRowBtn" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_weight="1"
+                    android:orientation="horizontal">
+                    <Button android:id="@+id/btn_dtmf_star" android:text="*" style="@style/DialpadRowBtn" />
+                    <Button android:id="@+id/btn_dtmf_0" android:text="0" style="@style/DialpadRowBtn" />
+                    <Button android:id="@+id/btn_dtmf_hash" android:text="#" style="@style/DialpadRowBtn" />
+                </LinearLayout>
+            </LinearLayout>
+        </FrameLayout>
+
+        <!-- Bottom Controls: Mute, Speaker, Video, Flip Camera, Dialpad -->
         <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1"
-            android:orientation="horizontal">
-            <Button android:id="@+id/btn_dtmf_4" android:text="4" style="@style/DialpadRowBtn" />
-            <Button android:id="@+id/btn_dtmf_5" android:text="5" style="@style/DialpadRowBtn" />
-            <Button android:id="@+id/btn_dtmf_6" android:text="6" style="@style/DialpadRowBtn" />
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center"
+            android:layout_marginBottom="20dp">
+
+            <!-- Mute Column -->
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical"
+                android:gravity="center">
+
+                <ImageButton
+                    android:id="@+id/btn_mute"
+                    android:layout_width="52dp"
+                    android:layout_height="52dp"
+                    android:background="@drawable/bg_action_circle"
+                    android:src="@drawable/ic_in_call_mute"
+                    android:padding="13dp"
+                    android:scaleType="fitCenter"
+                    android:contentDescription="Mute" />
+
+                <TextView
+                    android:id="@+id/tv_mute_label"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Mute"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="12sp"
+                    android:layout_marginTop="6dp" />
+            </LinearLayout>
+
+            <!-- Speaker Column -->
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical"
+                android:gravity="center">
+
+                <ImageButton
+                    android:id="@+id/btn_speaker"
+                    android:layout_width="52dp"
+                    android:layout_height="52dp"
+                    android:background="@drawable/bg_action_circle"
+                    android:src="@drawable/ic_in_call_speaker"
+                    android:padding="13dp"
+                    android:scaleType="fitCenter"
+                    android:contentDescription="Speaker" />
+
+                <TextView
+                    android:id="@+id/tv_speaker_label"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Speaker"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="12sp"
+                    android:layout_marginTop="6dp" />
+            </LinearLayout>
+
+            <!-- Video / Camera Toggle Column -->
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical"
+                android:gravity="center">
+
+                <ImageButton
+                    android:id="@+id/btn_video"
+                    android:layout_width="52dp"
+                    android:layout_height="52dp"
+                    android:background="@drawable/bg_action_circle"
+                    android:src="@drawable/ic_in_call_video"
+                    android:padding="13dp"
+                    android:scaleType="fitCenter"
+                    android:contentDescription="Video" />
+
+                <TextView
+                    android:id="@+id/tv_video_label"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Video"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="12sp"
+                    android:layout_marginTop="6dp" />
+            </LinearLayout>
+
+            <!-- Flip Camera Column (shown during active camera transmit) -->
+            <LinearLayout
+                android:id="@+id/col_switch_camera"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical"
+                android:gravity="center"
+                android:visibility="gone">
+
+                <ImageButton
+                    android:id="@+id/btn_switch_camera"
+                    android:layout_width="52dp"
+                    android:layout_height="52dp"
+                    android:background="@drawable/bg_action_circle"
+                    android:src="@drawable/ic_in_call_switch_camera"
+                    android:padding="13dp"
+                    android:scaleType="fitCenter"
+                    android:contentDescription="Flip Camera" />
+
+                <TextView
+                    android:id="@+id/tv_switch_camera_label"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Flip"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="12sp"
+                    android:layout_marginTop="6dp" />
+            </LinearLayout>
+
+            <!-- Dialpad Column -->
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical"
+                android:gravity="center">
+
+                <ImageButton
+                    android:id="@+id/btn_keypad"
+                    android:layout_width="52dp"
+                    android:layout_height="52dp"
+                    android:background="@drawable/bg_action_circle"
+                    android:src="@drawable/ic_in_call_dialpad"
+                    android:padding="13dp"
+                    android:scaleType="fitCenter"
+                    android:contentDescription="Keypad" />
+
+                <TextView
+                    android:id="@+id/tv_keypad_label"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Dialpad"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="12sp"
+                    android:layout_marginTop="6dp" />
+            </LinearLayout>
         </LinearLayout>
 
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1"
-            android:orientation="horizontal">
-            <Button android:id="@+id/btn_dtmf_7" android:text="7" style="@style/DialpadRowBtn" />
-            <Button android:id="@+id/btn_dtmf_8" android:text="8" style="@style/DialpadRowBtn" />
-            <Button android:id="@+id/btn_dtmf_9" android:text="9" style="@style/DialpadRowBtn" />
-        </LinearLayout>
+        <!-- Bottom: Large End Call Button -->
+        <ImageButton
+            android:id="@+id/btn_end_call"
+            android:layout_width="72dp"
+            android:layout_height="72dp"
+            android:layout_gravity="center_horizontal"
+            android:background="@drawable/bg_end_call_circle"
+            android:src="@drawable/ic_in_call_end"
+            android:padding="18dp"
+            android:scaleType="fitCenter"
+            android:contentDescription="End Call"
+            android:layout_marginBottom="8dp" />
 
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1"
-            android:orientation="horizontal">
-            <Button android:id="@+id/btn_dtmf_star" android:text="*" style="@style/DialpadRowBtn" />
-            <Button android:id="@+id/btn_dtmf_0" android:text="0" style="@style/DialpadRowBtn" />
-            <Button android:id="@+id/btn_dtmf_hash" android:text="#" style="@style/DialpadRowBtn" />
-        </LinearLayout>
     </LinearLayout>
 
-    <!-- Bottom Controls: Mute, Speaker, Dialpad spaced equally -->
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal"
-        android:gravity="center"
-        android:layout_marginBottom="24dp">
-
-        <!-- Mute Column -->
-        <LinearLayout
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:orientation="vertical"
-            android:gravity="center">
-
-            <ImageButton
-                android:id="@+id/btn_mute"
-                android:layout_width="56dp"
-                android:layout_height="56dp"
-                android:background="@drawable/bg_action_circle"
-                android:src="@drawable/ic_in_call_mute"
-                android:padding="14dp"
-                android:scaleType="fitCenter"
-                android:contentDescription="Mute" />
-
-            <TextView
-                android:id="@+id/tv_mute_label"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="Mute"
-                android:textColor="@color/text_secondary"
-                android:textSize="13sp"
-                android:layout_marginTop="6dp" />
-        </LinearLayout>
-
-        <!-- Speaker Column -->
-        <LinearLayout
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:orientation="vertical"
-            android:gravity="center">
-
-            <ImageButton
-                android:id="@+id/btn_speaker"
-                android:layout_width="56dp"
-                android:layout_height="56dp"
-                android:background="@drawable/bg_action_circle"
-                android:src="@drawable/ic_in_call_speaker"
-                android:padding="14dp"
-                android:scaleType="fitCenter"
-                android:contentDescription="Speaker" />
-
-            <TextView
-                android:id="@+id/tv_speaker_label"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="Speaker"
-                android:textColor="@color/text_secondary"
-                android:textSize="13sp"
-                android:layout_marginTop="6dp" />
-        </LinearLayout>
-
-        <!-- Dialpad Column -->
-        <LinearLayout
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:orientation="vertical"
-            android:gravity="center">
-
-            <ImageButton
-                android:id="@+id/btn_keypad"
-                android:layout_width="56dp"
-                android:layout_height="56dp"
-                android:background="@drawable/bg_action_circle"
-                android:src="@drawable/ic_in_call_dialpad"
-                android:padding="14dp"
-                android:scaleType="fitCenter"
-                android:contentDescription="Keypad" />
-
-            <TextView
-                android:id="@+id/tv_keypad_label"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="Dialpad"
-                android:textColor="@color/text_secondary"
-                android:textSize="13sp"
-                android:layout_marginTop="6dp" />
-        </LinearLayout>
-    </LinearLayout>
-
-    <!-- Bottom: Large End Call Button (Stock KitKat Style) -->
-    <ImageButton
-        android:id="@+id/btn_end_call"
-        android:layout_width="72dp"
-        android:layout_height="72dp"
-        android:layout_gravity="center_horizontal"
-        android:background="@drawable/bg_end_call_circle"
-        android:src="@drawable/ic_in_call_end"
-        android:padding="18dp"
-        android:scaleType="fitCenter"
-        android:contentDescription="End Call"
-        android:layout_marginBottom="8dp" />
-
-</LinearLayout>
+</FrameLayout>

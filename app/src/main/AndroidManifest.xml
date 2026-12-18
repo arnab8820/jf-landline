@@ -7,10 +7,18 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
-    <!-- Audio permissions for VoIP calls -->
+    <!-- Audio & Video permissions for VoIP calls -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.VIBRATE" />
+
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.camera.autofocus"
+        android:required="false" />
 
     <!-- Power & Keepalive permissions for 24/7 appliance reliability -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
@@ -29,6 +37,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <!-- Notification permission (Required for Android 13+ / API 33+) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
@@ -76,7 +85,7 @@
         <!-- Foreground SIP background service -->
         <service
             android:name=".service.JioSipService"
-            android:foregroundServiceType="phoneCall|microphone"
+            android:foregroundServiceType="phoneCall|microphone|camera"
             android:enabled="true"
             android:exported="false" />
 

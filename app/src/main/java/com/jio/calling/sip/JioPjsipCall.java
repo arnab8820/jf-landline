@@ -10,13 +10,23 @@ import org.pjsip.pjsua2.AudioMediaVector2;
 import org.pjsip.pjsua2.Call;
 import org.pjsip.pjsua2.CallInfo;
 import org.pjsip.pjsua2.CallMediaInfo;
+import org.pjsip.pjsua2.CallMediaInfoVector;
 import org.pjsip.pjsua2.Endpoint;
 import org.pjsip.pjsua2.Media;
+import org.pjsip.pjsua2.OnCallMediaEventParam;
 import org.pjsip.pjsua2.OnCallMediaStateParam;
+import org.pjsip.pjsua2.OnCallRxOfferParam;
 import org.pjsip.pjsua2.OnCallSdpCreatedParam;
 import org.pjsip.pjsua2.OnCallStateParam;
 import org.pjsip.pjsua2.SdpSession;
+import org.pjsip.pjsua2.StreamInfo;
+import org.pjsip.pjsua2.VideoPreview;
+import org.pjsip.pjsua2.VideoPreviewOpParam;
+import org.pjsip.pjsua2.VideoWindow;
+import org.pjsip.pjsua2.pjmedia_dir;
+import org.pjsip.pjsua2.pjmedia_event_type;
 import org.pjsip.pjsua2.pjmedia_type;
+import org.pjsip.pjsua2.pjsua2;
 import org.pjsip.pjsua2.pjsua_call_media_status;
 import org.pjsip.pjsua2.pjsip_inv_state;
 
@@ -33,6 +43,12 @@ public class JioPjsipCall extends Call {
     private static final String TAG = "JioPjsipCall";
     private final JioSipManager sipManager;
     private boolean mediaConnected = false;
+    private VideoWindow vidWin = null;
+    private VideoPreview vidPrev = null;
+    private VideoWindow vidPrevWin = null;
+    private boolean vidPrevStarted = false;
+    private int remoteVideoWidth = 0;
+    private int remoteVideoHeight = 0;
 
     public JioPjsipCall(Account acc, JioSipManager manager) {
         super(acc);
@@ -76,6 +92,7 @@ public class JioPjsipCall extends Call {
             if (state == pjsip_inv_state.PJSIP_INV_STATE_CONFIRMED || state == pjsip_inv_state.PJSIP_INV_STATE_EARLY) {
                 connectMedia();
             } else if (state == pjsip_inv_state.PJSIP_INV_STATE_DISCONNECTED) {
+                stopVideoMedia();
                 disconnectMedia();
             }
 
@@ -89,6 +106,171 @@ public class JioPjsipCall extends Call {
     public void onCallMediaState(OnCallMediaStateParam prm) {
         logToFile("onCallMediaState callback received");
         connectMedia();
+        updateVideoMedia();
+    }
+
+    @Override
+    public void onCallMediaEvent(OnCallMediaEventParam prm) {
+        try {
+            if (prm == null || prm.getEv() == null) return;
+            if (prm.getEv().getType() == pjmedia_event_type.PJMEDIA_EVENT_FMT_CHANGED
+                    && prm.getMedIdx() == vidGetStreamIdx()) {
+                CallInfo ci = getInfo();
+                CallMediaInfoVector cmiv = ci.getMedia();
+                int idx = (int) prm.getMedIdx();
+                if (idx >= 0 && idx < cmiv.size()) {
+                    CallMediaInfo cmi = cmiv.get(idx);
+                    if (cmi.getVideoIncomingWindowId() != pjsua2.INVALID_ID) {
+                        vidWin = new VideoWindow(cmi.getVideoIncomingWindowId());
+                    } else if (cmi.getVideoWindow() != null) {
+                        vidWin = cmi.getVideoWindow();
+                    }
+                }
+                StreamInfo si = getStreamInfo(idx);
+                if (si != null && si.getVidCodecParam() != null && si.getVidCodecParam().getDecFmt() != null) {
+                    remoteVideoWidth = (int) si.getVidCodecParam().getDecFmt().getWidth();
+                    remoteVideoHeight = (int) si.getVidCodecParam().getDecFmt().getHeight();
+                    logToFile("onCallMediaEvent: remote video size=" + remoteVideoWidth + "x" + remoteVideoHeight);
+                    sipManager.handleRemoteVideoSizeChanged(this, remoteVideoWidth, remoteVideoHeight,
+                            vidWin, vidPrevWin, vidPrevStarted);
+                }
+            }
+        } catch (Exception e) {
+            logToFile("Error in onCallMediaEvent: " + e.getMessage());
+        }
+    }
+
+    @Override
+    public void onCallRxOffer(OnCallRxOfferParam prm) {
+        try {
+            if (prm == null || prm.getOffer() == null || prm.getOpt() == null) return;
+            String sdp = prm.getOffer().getWholeSdp();
+            if (sdp != null && hasActiveVideoMediaLine(sdp)) {
+                prm.getOpt().setAudioCount(1);
+                prm.getOpt().setVideoCount(1);
+                logToFile("onCallRxOffer: accepting peer video upgrade offer");
+            }
+        } catch (Exception e) {
+            logToFile("Error in onCallRxOffer: " + e.getMessage());
+        }
+    }
+
+    private static boolean hasActiveVideoMediaLine(String wholeSdp) {
+        for (String line : wholeSdp.split("\\r?\\n")) {
+            if (line.startsWith("m=video ")) {
+                String[] parts = line.split("\\s+");
+                if (parts.length >= 2) {
+                    try {
+                        int port = Integer.parseInt(parts[1]);
+                        if (port > 0) return true;
+                    } catch (NumberFormatException ignored) {}
+                }
+            }
+        }
+        return false;
+    }
+
+    public synchronized void updateVideoMedia() {
+        try {
+            CallInfo ci = getInfo();
+            if (ci == null) return;
+            CallMediaInfoVector cmiv = ci.getMedia();
+            boolean foundVideo = false;
+
+            for (int i = 0; i < cmiv.size(); i++) {
+                CallMediaInfo cmi = cmiv.get(i);
+                if (cmi.getType() == pjmedia_type.PJMEDIA_TYPE_VIDEO &&
+                        (cmi.getStatus() == pjsua_call_media_status.PJSUA_CALL_MEDIA_ACTIVE ||
+                         cmi.getStatus() == pjsua_call_media_status.PJSUA_CALL_MEDIA_REMOTE_HOLD)) {
+                    foundVideo = true;
+
+                    if (cmi.getVideoIncomingWindowId() != pjsua2.INVALID_ID) {
+                        vidWin = new VideoWindow(cmi.getVideoIncomingWindowId());
+                    } else if (cmi.getVideoWindow() != null) {
+                        vidWin = cmi.getVideoWindow();
+                    }
+
+                    boolean wantsTx = (cmi.getDir() & pjmedia_dir.PJMEDIA_DIR_ENCODING) != 0;
+                    if (wantsTx && sipManager.hasCameraPermission()) {
+                        stopPreviewOnly();
+                        int capDev = cmi.getVideoCapDev();
+                        if (capDev < 0) {
+                            capDev = sipManager.getCurrentCaptureDeviceId();
+                        }
+                        try {
+                            vidPrev = new VideoPreview(capDev);
+                            VideoPreviewOpParam vpp = new VideoPreviewOpParam();
+                            vpp.setShow(false);
+                            vidPrev.start(vpp);
+                            vidPrevWin = vidPrev.getVideoWindow();
+                            vidPrevStarted = true;
+                            logToFile("updateVideoMedia: started VideoPreview on dev=" + capDev);
+                        } catch (Exception ve) {
+                            logToFile("updateVideoMedia: VideoPreview start error: " + ve.getMessage());
+                            vidPrevWin = null;
+                            vidPrevStarted = false;
+                        }
+                    } else {
+                        stopPreviewOnly();
+                    }
+                    break;
+                }
+            }
+
+            if (foundVideo) {
+                sipManager.handleVideoMediaAvailable(this, vidWin, vidPrevWin, vidPrevStarted);
+            } else {
+                stopVideoMedia();
+                sipManager.handleVideoStopped(this);
+            }
+        } catch (Exception e) {
+            logToFile("Error in updateVideoMedia: " + e.getMessage());
+        }
+    }
+
+    private void stopPreviewOnly() {
+        if (vidPrevStarted && vidPrev != null) {
+            try {
+                vidPrev.stop();
+            } catch (Exception ignored) {}
+            try {
+                vidPrev.delete();
+            } catch (Exception ignored) {}
+        }
+        vidPrev = null;
+        vidPrevWin = null;
+        vidPrevStarted = false;
+    }
+
+    public synchronized void stopVideoMedia() {
+        stopPreviewOnly();
+        vidWin = null;
+        remoteVideoWidth = 0;
+        remoteVideoHeight = 0;
+    }
+
+    public synchronized VideoWindow getVideoWindow() {
+        return vidWin;
+    }
+
+    public synchronized VideoWindow getVideoPreviewWindow() {
+        return vidPrevWin;
+    }
+
+    public synchronized VideoPreview getVideoPreview() {
+        return vidPrev;
+    }
+
+    public synchronized boolean isVideoPreviewStarted() {
+        return vidPrevStarted;
+    }
+
+    public synchronized int getRemoteVideoWidth() {
+        return remoteVideoWidth;
+    }
+
+    public synchronized int getRemoteVideoHeight() {
+        return remoteVideoHeight;
     }
 
     @Override

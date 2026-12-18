@@ -272,6 +272,7 @@ public class GatewayServer {
 
         JSONObject req = new JSONObject(body);
         String number = req.optString("number", "").trim();
+        boolean isVideo = req.optBoolean("video", false);
         if (number.isEmpty()) {
             sendResponse(out, 400, "Bad Request", "{\"error\":\"Target phone number is required\"}");
             return;
@@ -282,7 +283,7 @@ public class GatewayServer {
             return;
         }
 
-        Log.i(TAG, "Remotely triggering outbound call to: " + number);
+        Log.i(TAG, "Remotely triggering outbound " + (isVideo ? "video" : "voice") + " call to: " + number);
 
         // Wake screen and CPU temporarily
         acquireWakeLock(5000);
@@ -291,11 +292,13 @@ public class GatewayServer {
         Intent callIntent = new Intent(context, JioSipService.class);
         callIntent.setAction(JioSipService.ACTION_MAKE_CALL);
         callIntent.putExtra(JioSipService.EXTRA_PHONE_NUMBER, number);
+        callIntent.putExtra(JioSipService.EXTRA_IS_VIDEO, isVideo);
         androidx.core.content.ContextCompat.startForegroundService(context, callIntent);
 
         JSONObject resp = new JSONObject();
         resp.put("status", "DIALING");
         resp.put("number", number);
+        resp.put("video", isVideo);
         resp.put("message", "Call initiated on Device A");
 
         sendResponse(out, 200, "OK", resp.toString());

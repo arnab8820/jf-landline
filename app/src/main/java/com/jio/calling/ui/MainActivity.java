@@ -11,6 +11,7 @@ import android.os.Bundle;
 import android.util.Log;
 import android.view.View;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
@@ -62,6 +63,11 @@ public class MainActivity extends AppCompatActivity implements JioRegistrationLi
     private TextView tvWifiSsid;
     private TextView tvStatusDesc;
 
+    // Direct Dialer
+    private EditText etDialNumber;
+    private Button btnVoiceCall;
+    private Button btnVideoCall;
+
     // Call Interception & Routing
     private SwitchCompat switchIntercept;
     private TextView tvInterceptStatus;
@@ -89,6 +95,8 @@ public class MainActivity extends AppCompatActivity implements JioRegistrationLi
 
     private JioSipManager sipManager;
     private GatewayAuthManager authManager;
+    private String pendingDialNumber = null;
+    private boolean pendingDialVideo = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -117,11 +125,13 @@ public class MainActivity extends AppCompatActivity implements JioRegistrationLi
     }
 
     private static final int REQUEST_PERMISSIONS_CODE = 101;
+    private static final int REQUEST_DIAL_PERMISSIONS_CODE = 102;
 
     private void checkAndRequestPermissions() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             List<String> permissions = new ArrayList<>();
             permissions.add(Manifest.permission.RECORD_AUDIO);
+            permissions.add(Manifest.permission.CAMERA);
             permissions.add(Manifest.permission.READ_PHONE_STATE);
             permissions.add(Manifest.permission.CALL_PHONE);
             permissions.add(Manifest.permission.WRITE_CALL_LOG);
@@ -155,11 +165,28 @@ public class MainActivity extends AppCompatActivity implements JioRegistrationLi
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == REQUEST_PERMISSIONS_CODE) {
+        if (requestCode == REQUEST_PERMISSIONS_CODE || requestCode == REQUEST_DIAL_PERMISSIONS_CODE) {
             Log.i(TAG, "Permissions updated by user.");
+            if (sipManager != null && sipManager.hasCameraPermission()) {
+                sipManager.refreshVideoDevices();
+            }
+            Intent serviceIntent = new Intent(this, JioSipService.class);
+            serviceIntent.setAction(JioSipService.ACTION_START);
+            ContextCompat.startForegroundService(this, serviceIntent);
             if (JioTelecomManager.isSupported() && AppPreferences.isTelecomEnabled(this)) {
                 JioTelecomManager.registerPhoneAccount(this);
                 updateTelecomStatusText();
+            }
+            if (requestCode == REQUEST_DIAL_PERMISSIONS_CODE && pendingDialNumber != null) {
+                String num = pendingDialNumber;
+                boolean vid = pendingDialVideo;
+                pendingDialNumber = null;
+                pendingDialVideo = false;
+                if (!vid || (sipManager != null && sipManager.hasCameraPermission())) {
+                    startCallInternal(num, vid);
+                } else {
+                    Toast.makeText(this, "Camera permission is required for video calls", Toast.LENGTH_SHORT).show();
+                }
             }
         }
     }
@@ -176,6 +203,10 @@ public class MainActivity extends AppCompatActivity implements JioRegistrationLi
         tvRealmInfo = findViewById(R.id.tv_realm_info);
         tvWifiSsid = findViewById(R.id.tv_wifi_ssid);
         tvStatusDesc = findViewById(R.id.tv_status_desc);
+
+        etDialNumber = findViewById(R.id.et_dial_number);
+        btnVoiceCall = findViewById(R.id.btn_voice_call);
+        btnVideoCall = findViewById(R.id.btn_video_call);
 
         switchIntercept = findViewById(R.id.switch_intercept);
         tvInterceptStatus = findViewById(R.id.tv_intercept_status);
@@ -206,6 +237,10 @@ public class MainActivity extends AppCompatActivity implements JioRegistrationLi
     }
 
     private void setupListeners() {
+        // --- 0. Direct Voice & Video Dialer ---
+        btnVoiceCall.setOnClickListener(v -> placeDialerCall(false));
+        btnVideoCall.setOnClickListener(v -> placeDialerCall(true));
+
         // --- 1. Stock Dialer Interception (Enabled by default on < Android 6, disabled
         // on Android 6+) ---
         boolean isInterceptEnabled = AppPreferences.isCallInterceptionEnabled(this);
@@ -293,6 +328,53 @@ public class MainActivity extends AppCompatActivity implements JioRegistrationLi
                 Toast.makeText(this, "PIN copied to clipboard", Toast.LENGTH_SHORT).show();
             }
         });
+    }
+
+    private void placeDialerCall(boolean isVideo) {
+        String number = etDialNumber != null ? etDialNumber.getText().toString().trim() : "";
+        if (number.isEmpty()) {
+            Toast.makeText(this, "Enter a phone number to call", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (sipManager == null || !sipManager.isRegistered()) {
+            Toast.makeText(this, "Jio Landline is not registered yet", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            List<String> missing = new ArrayList<>();
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                missing.add(Manifest.permission.RECORD_AUDIO);
+            }
+            if (isVideo && ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                missing.add(Manifest.permission.CAMERA);
+            }
+            if (!missing.isEmpty()) {
+                pendingDialNumber = number;
+                pendingDialVideo = isVideo;
+                ActivityCompat.requestPermissions(this, missing.toArray(new String[0]), REQUEST_DIAL_PERMISSIONS_CODE);
+                return;
+            }
+        }
+
+        startCallInternal(number, isVideo);
+    }
+
+    private void startCallInternal(String number, boolean isVideo) {
+        if (JioTelecomManager.isSupported()
+                && AppPreferences.isTelecomEnabled(this)
+                && AppPreferences.isUseTelecomUiEnabled(this)
+                && JioTelecomManager.isPhoneAccountEnabled(this)) {
+            if (JioTelecomManager.placeCall(this, number, isVideo)) {
+                return;
+            }
+        }
+
+        Intent callIntent = new Intent(this, JioSipService.class);
+        callIntent.setAction(JioSipService.ACTION_MAKE_CALL);
+        callIntent.putExtra(JioSipService.EXTRA_PHONE_NUMBER, number);
+        callIntent.putExtra(JioSipService.EXTRA_IS_VIDEO, isVideo);
+        ContextCompat.startForegroundService(this, callIntent);
     }
 
     private void updateInterceptStatusText(boolean isEnabled) {
