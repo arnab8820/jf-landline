@@ -39,6 +39,7 @@
         android:allowBackup="true"
         android:icon="@drawable/ic_launcher"
         android:label="Jio Landline"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@style/Theme.JioCalling">
 
         <!-- Main dashboard & settings activity -->

@@ -183,6 +183,12 @@ public class JioSipService extends Service implements JioRegistrationListener, J
                         || targetMac.equalsIgnoreCase(account.getVirtualMac()));
                 if (macMatches) {
                     Log.i(TAG, "Loaded saved account: " + account.getUsername() + " (MAC: " + account.getVirtualMac() + ")");
+                    if (info != null && info.getHost() != null && !info.getHost().isEmpty()
+                            && !info.getHost().equals(account.getProxyHost())) {
+                        Log.i(TAG, "Updating saved account proxy host from " + account.getProxyHost() + " to " + info.getHost());
+                        account.setProxyHost(info.getHost());
+                        JioAccountStorage.save(this, account);
+                    }
                     sipManager.registerAccount(account);
                     return;
                 } else {
@@ -192,7 +198,7 @@ public class JioSipService extends Service implements JioRegistrationListener, J
         }
 
         // Auto-provision via router
-        String host = (info != null && info.getHost() != null && !info.getHost().isEmpty()) ? info.getHost() : "192.168.29.1";
+        String host = (info != null && info.getHost() != null && !info.getHost().isEmpty()) ? info.getHost() : JioRouterDiscovery.DEFAULT_ROUTER_HOST;
         try {
             Log.i(TAG, "Auto-provisioning via Zero-OTP bypass from " + host + " using MAC: " + targetMac);
             JioAccount newAccount = JioProvisioningClient.acquireCredentialsZeroOtp(host, targetMac);
@@ -210,20 +216,35 @@ public class JioSipService extends Service implements JioRegistrationListener, J
 
     private void checkAndSwitchToJioWifi() {
         try {
-            // If the router is already reachable (e.g. over NetBird VPN, Ethernet, or current Wi-Fi),
-            // do not disrupt the connection by attempting to switch SSIDs.
-            if (isRouterReachable("192.168.29.1")) {
-                Log.i(TAG, "Jio router 192.168.29.1 is already reachable; skipping Wi-Fi switch.");
-                return;
+            String gwIp = JioRouterDiscovery.getActiveWifiGateway(this);
+            java.util.Set<String> hostsToCheck = new java.util.LinkedHashSet<>();
+            if (JioRouterDiscovery.isKnownJioGateway(gwIp)) {
+                hostsToCheck.add(gwIp);
+            }
+            JioAccount saved = JioAccountStorage.load(this);
+            if (saved != null && saved.isValid()) {
+                hostsToCheck.add(saved.getProxyHost());
+            }
+            hostsToCheck.add("192.168.29.1");
+            hostsToCheck.add("192.168.31.1");
+
+            for (String host : hostsToCheck) {
+                if (isRouterReachable(host)) {
+                    Log.i(TAG, "Jio router " + host + " is already reachable; skipping Wi-Fi switch.");
+                    return;
+                }
             }
 
             WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
             if (wm == null || !wm.isWifiEnabled()) return;
-            android.net.DhcpInfo dhcp = wm.getDhcpInfo();
-            int gateway = dhcp != null ? dhcp.gateway : 0;
-            String gwIp = String.format("%d.%d.%d.%d", (gateway & 0xFF), (gateway >> 8 & 0xFF), (gateway >> 16 & 0xFF), (gateway >> 24 & 0xFF));
-            if (!gwIp.startsWith("192.168.29.")) {
-                Log.i(TAG, "Current Wi-Fi gateway is " + gwIp + " (not 192.168.29.1). Checking if JioFiber Wi-Fi is configured...");
+            if (gwIp == null || gwIp.isEmpty()) {
+                android.net.DhcpInfo dhcp = wm.getDhcpInfo();
+                int gateway = dhcp != null ? dhcp.gateway : 0;
+                gwIp = String.format(java.util.Locale.US, "%d.%d.%d.%d",
+                        (gateway & 0xFF), (gateway >> 8 & 0xFF), (gateway >> 16 & 0xFF), (gateway >> 24 & 0xFF));
+            }
+            if (!JioRouterDiscovery.isKnownJioGateway(gwIp)) {
+                Log.i(TAG, "Current Wi-Fi gateway is " + gwIp + " (not a known Jio gateway). Checking if JioFiber Wi-Fi is configured...");
                 String targetSsid = AppPreferences.getTargetWifiSsid(this);
                 if (targetSsid != null && !targetSsid.isEmpty()) {
                     switchToWifi(targetSsid);
